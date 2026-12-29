@@ -33,12 +33,9 @@ jobs:
 
       - name: Configure Android SDK
         run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Install SDK packages
-        run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0" >/dev/null 2>&1 || true
 
@@ -47,20 +44,73 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Find or extract Gradle root
+        run: |
+          set -e
+          ROOT=""
+
+          if [ -f "settings.gradle" ] || [ -f "settings.gradle.kts" ] || [ -f "settings.gradle.dcl" ]; then
+            ROOT="."
+          fi
+
+          if [ -z "$ROOT" ]; then
+            SETTINGS_FILE=$(find . -maxdepth 6 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) -type f | head -n 1 || true)
+            if [ -n "$SETTINGS_FILE" ]; then
+              ROOT=$(dirname "$SETTINGS_FILE")
+            fi
+          fi
+
+          if [ -z "$ROOT" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -name "*.zip" -type f | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -o -q "$ZIP_FILE" -d _extracted
+              SETTINGS_FILE=$(find _extracted -maxdepth 6 \( -name "settings.gradle" -o -name "settings.gradle.kts" -o -name "settings.gradle.dcl" \) -type f | head -n 1 || true)
+              if [ -n "$SETTINGS_FILE" ]; then
+                ROOT=$(dirname "$SETTINGS_FILE")
+              fi
+            fi
+          fi
+
+          if [ -z "$ROOT" ]; then
+            echo "[ERROR] settings.gradle tidak ditemukan di repo maupun zip."
+            ls -la
+            exit 1
+          fi
+
+          ROOT=$(cd "$ROOT" && pwd)
+          echo "GRADLE_DIR=$ROOT" >> "$GITHUB_ENV"
+          echo "Gradle root: $ROOT"
+          ls -la "$ROOT"
+
+      - name: Write local.properties
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > "$GRADLE_DIR/local.properties"
+          cat "$GRADLE_DIR/local.properties"
+
       - name: Build APK
         run: |
+          cd "$GRADLE_DIR"
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --warning-mode=none
+            ./gradlew assembleDebug --no-daemon --warning-mode=none --stacktrace
           else
-            gradle assembleDebug --no-daemon --warning-mode=none
+            gradle assembleDebug --no-daemon --warning-mode=none --stacktrace
+          fi
+
+      - name: Collect APK
+        run: |
+          mkdir -p artifacts
+          find "$GRADLE_DIR" -type f -name "*.apk" -exec cp -v {} artifacts/ \;
+          ls -la artifacts/
+          if [ -z "$(ls -A artifacts)" ]; then
+            echo "[ERROR] Tidak ada APK yang dihasilkan"
+            exit 1
           fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: app-debug-apk
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            build/outputs/apk/debug/*.apk
+          path: artifacts/*.apk
           if-no-files-found: error
