@@ -24,27 +24,64 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build TENXO SIGHT APK
-        run: gradle --no-daemon clean assembleDebug
-
-      - name: Verify APK
+      - name: Locate and Extract Project
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "APK tidak ditemukan!"
+          PROJECT_DIR=$(find . -name settings.gradle -type f \
+            -not -path './.gradle/*' | head -n 1)
+
+          if [ -z "$PROJECT_DIR" ]; then
+            ZIP_FILE=$(find . -maxdepth 4 -type f -iname '*.zip' | head -n 1)
+
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: settings.gradle dan file ZIP tidak ditemukan!"
+              exit 1
+            fi
+
+            echo "Extracting: $ZIP_FILE"
+            mkdir -p extracted
+            unzip -oq "$ZIP_FILE" -d extracted
+
+            PROJECT_DIR=$(find extracted -name settings.gradle \
+              -type f | head -n 1)
+          fi
+
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: settings.gradle tidak ditemukan dalam ZIP!"
             exit 1
           fi
-          ls -lh "$APK"
 
-      - name: Upload TENXO SIGHT APK
+          PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          echo "Project directory: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Build TENXO SIGHT
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon clean assembleDebug
+
+      - name: Prepare APK
+        run: |
+          mkdir -p build-output
+          APK=$(find "$PROJECT_DIR" -type f \
+            -name app-debug.apk | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK tidak ditemukan!"
+            exit 1
+          fi
+
+          cp "$APK" build-output/TENXO-SIGHT.apk
+          ls -lh build-output/TENXO-SIGHT.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: TENXO-SIGHT-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: build-output/TENXO-SIGHT.apk
           if-no-files-found: error
           retention-days: 7
